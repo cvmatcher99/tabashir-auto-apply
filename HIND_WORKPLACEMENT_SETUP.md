@@ -22,3 +22,15 @@ The project was tested locally using:
 
 ```bash
 python scripts/apply_one.py "https://example.com" --profile user_profile.json --submit-threshold 101 --dry-run
+
+```
+
+This confirmed that the system could load the profile, generate the application task, and create the required artifacts folder without submitting real applications.
+
+## Safety Notes
+
+- Real API keys were not committed to GitHub.
+- The `.env` file was not committed.
+- Personal profile files, resumes, and cover letters were not committed.
+- Testing was performed safely using dry-run mode and submit threshold 101.
+- Real browser application testing requires a valid LLM API key.
