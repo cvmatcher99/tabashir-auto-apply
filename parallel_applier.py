@@ -77,7 +77,6 @@ def _worker(
     job_urls,
     user_profile,
     headless,
-    playwright_instance,
     collector,
     print_lock,
 ):
@@ -91,34 +90,35 @@ def _worker(
     Playwright's sync API is thread-safe as long as each thread has its
     own browser / context / page — which this function guarantees.
     """
-    browser = playwright_instance.chromium.launch(headless=headless)
-    context = browser.new_context()
-    page = context.new_page()
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=headless)
+        context = browser.new_context()
+        page = context.new_page()
 
-    # Re-use the per-job logic from the original JobApplier.
-    applier = JobApplier(user_profile, headless=headless)
+        # Re-use the per-job logic from the original JobApplier.
+        applier = JobApplier(user_profile, headless=headless)
 
-    for url in job_urls:
-        with print_lock:
-            print(f"  [Thread-{threading.current_thread().name}] → {url}")
+        for url in job_urls:
+            with print_lock:
+                print(f"  [Thread-{threading.current_thread().name}] → {url}")
 
-        result = applier.apply_to_job(page, url)
+            result = applier.apply_to_job(page, url)
 
-        with print_lock:
-            print(f"  [Thread-{threading.current_thread().name}]   {result['status']}")
-            if result["details"].get("reason"):
-                print(f"  [Thread-{threading.current_thread().name}]   {result['details']['reason']}")
+            with print_lock:
+                print(f"  [Thread-{threading.current_thread().name}]   {result['status']}")
+                if result["details"].get("reason"):
+                    print(f"  [Thread-{threading.current_thread().name}]   {result['details']['reason']}")
 
-        # Mark applied and log — both methods are file-based and safe to call
-        # from multiple threads because each call opens, writes, and closes the
-        # file independently. For higher concurrency, replace with a DB layer.
-        if result["status"] in ("SUCCESS", "UNCERTAIN"):
-            applier._mark_applied(url, result["status"])
+            # Mark applied and log — both methods are file-based and safe to call
+            # from multiple threads because each call opens, writes, and closes the
+            # file independently. For higher concurrency, replace with a DB layer.
+            if result["status"] in ("SUCCESS", "UNCERTAIN"):
+                applier._mark_applied(url, result["status"])
 
-        log_result(result)
-        collector.push(result)
+            log_result(result)
+            collector.push(result)
 
-    browser.close()
+        browser.close()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -182,20 +182,19 @@ class ParallelJobApplier:
 
         threads = []
 
-        with sync_playwright() as p:
-            for i, chunk in enumerate(chunks):
-                t = threading.Thread(
-                    target=_worker,
-                    args=(chunk, self.profile, self.headless, p, collector, print_lock),
-                    name=str(i + 1),
-                    daemon=True,
-                )
-                threads.append(t)
-                t.start()
+        for i, chunk in enumerate(chunks):
+            t = threading.Thread(
+                target=_worker,
+                args=(chunk, self.profile, self.headless, collector, print_lock),
+                name=str(i + 1),
+                daemon=True,
+            )
+            threads.append(t)
+            t.start()
 
-            # Block until every worker finishes.
-            for t in threads:
-                t.join()
+        # Block until every worker finishes.
+        for t in threads:
+            t.join()
 
         # Drain the queue on the main thread — no race condition possible here
         # because all worker threads have already exited.
