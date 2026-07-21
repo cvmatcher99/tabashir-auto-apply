@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+import asyncio
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -212,27 +213,57 @@ async def run_apply(
     # 6. Vision: disable for providers that don't support image input (DeepSeek).
     use_vision = llm_provider.name != "deepseek"
 
-    # 7. Construct Agent
-    try:
-        agent = Agent(
-            task=task,
-            llm=chat_model,
-            browser_profile=browser_profile,
-            use_vision=use_vision,
-            available_file_paths=available_files if available_files else None,
-        )
-    except Exception as e:
-        result.error = f"Failed to construct Agent: {e}"
-        _finalise(result, bundle)
-        return result
+    # Retry handler
 
-    # 8. Run
-    try:
-        history = await agent.run(max_steps=settings.agent_max_steps)
-    except Exception as e:
-        result.error = f"Agent.run() raised: {e!r}"
-        _finalise(result, bundle)
-        return result
+    history = None
+
+    for attempt in range(1, settings.retry_attempts + 1):
+
+        try:
+            agent = Agent(
+                task=task,
+                llm=chat_model,
+                browser_profile=browser_profile,
+                use_vision=use_vision,
+                available_file_paths=available_files if available_files else None,
+            )
+
+            history = await agent.run(
+                max_steps=settings.agent_max_steps
+            )
+
+            break
+
+        except Exception as e:
+
+            print(
+                f"Retry attempt {attempt}/{settings.retry_attempts} failed: {e}"
+            )
+
+            if attempt == settings.retry_attempts:
+
+                result.error = (
+                    f"Agent.run() failed after "
+                    f"{settings.retry_attempts} attempts: {e!r}"
+                )
+
+                result.blockers.append(
+                    "Retry limit reached."
+                )
+
+                _finalise(result, bundle)
+                return result
+
+            print(
+                f"Retrying in "
+                f"{settings.retry_delay_seconds} seconds..."
+            )
+
+            await asyncio.sleep(
+                settings.retry_delay_seconds
+            )
+
+    # End retry handler
 
     # 9. Extract structured output
     final_text: str = history.final_result() or ""
