@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     # --- Agent ---
     agent_max_steps: int = 60
     headless: bool = False
+    
+    # --- Retry Handler ---
+    retry_attempts: int = 3
+    retry_delay_seconds: int = 5
 
     # --- Submit policy ---
     submit_threshold: int = 75
