@@ -16,3 +16,8 @@ dist/
 user_profile.json
 application_tracker.json
 jobs.txt
+
+# Generated per-run candidate profiles (PII) and downloaded CVs
+_profile_*.json
+profile_*.json
+cvs/

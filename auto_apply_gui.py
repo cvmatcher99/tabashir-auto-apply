@@ -7,6 +7,7 @@ Continue (the agent never bypasses it).
 """
 
 import subprocess
+import sys
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -14,14 +15,6 @@ from pathlib import Path
 import customtkinter as ctk
 import psycopg2
 import psycopg2.extras
-
-DB_CONFIG = {
-    "host": "REDACTED_HOST",
-    "port": 5432,
-    "database": "tabashir",
-    "user": "postgres",
-    "password": "REDACTED_DB_PASSWORD",
-}
 
 # Scraped jobs live in the `scraper` schema; only board sources have a real web
 # apply form (mourjan/telegram are email-apply and handled by the email program).
@@ -31,6 +24,13 @@ WEB_SOURCES = ("gulftalent", "bayt", "linkedin", "indeed")
 _ROOT   = Path(__file__).resolve().parent
 _PYTHON = _ROOT / ".venv" / "Scripts" / "python.exe"
 _SCRIPT = _ROOT / "tabashir_auto_apply.py"
+
+_SRC = _ROOT / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+# Database credentials come from .env (see .env.example) — never hardcode them.
+from autoapply.config import get_settings  # noqa: E402
 
 # Same dedicated bot profile the apply agent uses — "Setup Login" opens it so the
 # user can sign into Bayt / LinkedIn / Google once; the session persists.
@@ -47,7 +47,9 @@ _STOP = {"and", "or", "the", "a", "an", "in", "at", "for", "of", "to", "with",
 # ── Data ───────────────────────────────────────────────────────────────────────
 
 def _connect():
-    return psycopg2.connect(**DB_CONFIG, cursor_factory=psycopg2.extras.RealDictCursor)
+    return psycopg2.connect(
+        **get_settings().db_config(), cursor_factory=psycopg2.extras.RealDictCursor
+    )
 
 
 def get_clients() -> list[dict]:

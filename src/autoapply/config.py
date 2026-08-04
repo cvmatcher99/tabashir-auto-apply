@@ -64,6 +64,43 @@ class Settings(BaseSettings):
     trust_build_threshold: int = 90
     trust_build_count: int = 20
 
+    # --- Tabashir database ---
+    db_host: str = ""
+    db_port: int = 5432
+    db_name: str = "tabashir"
+    db_user: str = "postgres"
+    db_password: str = ""
+
+    # --- CV storage (SSH/SFTP) ---
+    ssh_host: str = ""
+    ssh_user: str = ""
+    ssh_password: str = ""
+    cv_remote_dir: str = "/var/www/AI_Job_Matching_and_Apply/CVs"
+
+    def db_config(self) -> dict[str, object]:
+        """psycopg2 connection kwargs. Raises if the .env is not filled in so a
+        missing credential fails immediately instead of at the first query."""
+        missing = [
+            name
+            for name, value in (
+                ("DB_HOST", self.db_host),
+                ("DB_PASSWORD", self.db_password),
+            )
+            if not value
+        ]
+        if missing:
+            raise RuntimeError(
+                f"{' and '.join(missing)} not set.\n"
+                "Copy .env.example to .env and fill in the database credentials."
+            )
+        return {
+            "host": self.db_host,
+            "port": self.db_port,
+            "database": self.db_name,
+            "user": self.db_user,
+            "password": self.db_password,
+        }
+
 
 def get_settings() -> Settings:
     """Returns a fresh Settings read. Kept as a function (not module-level

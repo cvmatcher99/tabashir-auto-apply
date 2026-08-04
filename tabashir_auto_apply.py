@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import tempfile
 from datetime import date, datetime
 from pathlib import Path
 
@@ -39,26 +40,15 @@ from autoapply.config import get_settings
 from autoapply.domain.profile import load_profile
 from autoapply.llm.provider import build_provider
 
-# ── Database ────────────────────────────────────────────────────────────────
-DB_CONFIG = {
-    "host": "REDACTED_HOST",
-    "port": 5432,
-    "database": "tabashir",
-    "user": "postgres",
-    "password": "REDACTED_DB_PASSWORD",
-}
-
-# ── SSH / CV Storage ─────────────────────────────────────────────────────────
-SSH_HOST = "REDACTED_HOST"
-SSH_USER = "root"
-SSH_PASS = "REDACTED_SSH_PASSWORD"
-CV_REMOTE_DIR = "/var/www/AI_Job_Matching_and_Apply/CVs"
+# ── Credentials ─────────────────────────────────────────────────────────────
+# Database and CV-storage credentials come from .env (see .env.example) — never
+# hardcode them here. .env is git-ignored.
 
 
 # ── DB helpers ───────────────────────────────────────────────────────────────
 
 def get_client(client_id: int) -> dict:
-    conn = psycopg2.connect(**DB_CONFIG, cursor_factory=psycopg2.extras.RealDictCursor)
+    conn = psycopg2.connect(**get_settings().db_config(), cursor_factory=psycopg2.extras.RealDictCursor)
     cur = conn.cursor()
     cur.execute(
         """
@@ -85,7 +75,7 @@ def record_application(
     failure_reason: str = "",
     screenshot_path: str = "",
 ) -> None:
-    conn = psycopg2.connect(**DB_CONFIG)
+    conn = psycopg2.connect(**get_settings().db_config())
     cur = conn.cursor()
     cur.execute(
         "SELECT COALESCE(MAX(no), 0) + 1 FROM manual_applications WHERE client_id = %s",
@@ -112,7 +102,7 @@ def record_application(
 
 
 def decrement_quota(client_id: int) -> None:
-    conn = psycopg2.connect(**DB_CONFIG)
+    conn = psycopg2.connect(**get_settings().db_config())
     cur = conn.cursor()
     cur.execute(
         """
@@ -135,15 +125,24 @@ def download_cv(filename: str, dest_dir: Path) -> Path | None:
     local = dest_dir / pdf_name
     if local.exists():
         return local
+    settings = get_settings()
+    if not settings.ssh_host or not settings.ssh_user:
+        print("Warning: SSH_HOST/SSH_USER not set in .env — skipping CV download.")
+        return None
     try:
         ssh = paramiko.SSHClient()
         ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        ssh.connect(SSH_HOST, username=SSH_USER, password=SSH_PASS, timeout=15)
+        ssh.connect(
+            settings.ssh_host,
+            username=settings.ssh_user,
+            password=settings.ssh_password,
+            timeout=15,
+        )
         sftp = ssh.open_sftp()
         # Try PDF first, then original
         for remote_name in [pdf_name, filename]:
             try:
-                sftp.get(f"{CV_REMOTE_DIR}/{remote_name}", str(dest_dir / remote_name))
+                sftp.get(f"{settings.cv_remote_dir}/{remote_name}", str(dest_dir / remote_name))
                 sftp.close(); ssh.close()
                 return dest_dir / remote_name
             except FileNotFoundError:
@@ -369,10 +368,32 @@ async def auto_apply(client_id: int, job_url: str, job_title: str, location: str
     print(f"CV        : {cv_path or 'NOT FOUND — proceeding without CV'}")
 
     # 3. Build & save profile
+    # The profile holds the candidate's personal data, so it goes in a temp dir
+    # that is removed even if the run crashes — never in the project root, where
+    # a crashed run would leave it behind for `git add .` to pick up.
     profile_data = build_profile(client, cv_path)
-    profile_path = _ROOT / f"_profile_{client_id}.json"
-    profile_path.write_text(json.dumps(profile_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="autoapply-") as tmp:
+        profile_path = Path(tmp) / f"profile_{client_id}.json"
+        profile_path.write_text(
+            json.dumps(profile_data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        await _apply_with_profile(
+            client_id=client_id,
+            job_url=job_url,
+            job_title=job_title,
+            location=location,
+            profile_path=profile_path,
+        )
 
+
+async def _apply_with_profile(
+    *,
+    client_id: int,
+    job_url: str,
+    job_title: str,
+    location: str,
+    profile_path: Path,
+) -> None:
     # 4. Run auto-apply agent
     settings = get_settings()
     settings.user_profile_path = profile_path
@@ -432,9 +453,6 @@ async def auto_apply(client_id: int, job_url: str, job_title: str, location: str
     if failure_reason:
         print(f"Reason    : {failure_reason}")
     print(f"Artifacts : {artifact_dir}")
-
-    # Cleanup temp profile
-    profile_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
